@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) { return request.auth != null && request.auth.uid == uid; }
+
+    // Your food, log and settings: only you, never deletable, and old copies can't overwrite newer ones.
+    match /users/{uid}/{col}/{id} {
+      allow read: if isOwner(uid) && col in ['foods', 'entries', 'settings', 'backups', 'backupParts'];
+      allow create: if isOwner(uid) && col in ['foods', 'entries', 'settings', 'backups', 'backupParts'];
+      allow update: if isOwner(uid) && col in ['foods', 'entries', 'settings']
+        && request.resource.data.updatedAt is int
+        && request.resource.data.updatedAt >= resource.data.updatedAt;
+      // No "allow delete" anywhere, and backups can't be changed once written.
+    }
+  }
+}
