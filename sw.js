@@ -1,5 +1,5 @@
 // Caches app files only. Food data lives in IndexedDB, which this file never touches.
-const CACHE = 'app-v1';
+const CACHE = 'app-v2';
 const SHELL = ['./','index.html','style.css','manifest.webmanifest','firebase-config.js','js/app.js','js/core.js','js/db.js','js/ai.js','js/sync.js',
   'data/usda.json','vendor/zxing.min.js','icons/icon-192.png','icons/icon-512.png'];
 const FIXED = /\/(data|vendor|icons)\//;

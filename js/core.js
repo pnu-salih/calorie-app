@@ -7,6 +7,8 @@ export const uid = () => crypto.randomUUID();
 const p2 = n => String(n).padStart(2, '0');
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 export function addDays(key, n) { const [y, m, d] = key.split('-').map(Number); return dayKey(new Date(y, m - 1, d + n)); }
+/** "1 egg" x 2 => "2 × egg" */
+export const amountLabel = (qty, serving) => qty === 1 ? serving : `${Math.round(qty * 100) / 100} × ${String(serving || 'serving').replace(/^1 /, '')}`;
 export const round1 = x => Math.round(x * 10) / 10;
 
 export function scale(n, f) {
@@ -54,8 +56,9 @@ export class UsdaIndex {
   idf(t) { return Math.log(1 + this.rows.length / (1 + (this.df.get(t) || 0))); }
   toFood(r) {
     const n = {}; this.keys.forEach((k, i) => { if (r.vals[i] != null) n[k] = r.vals[i]; });
-    return { name: r.name, per100: n, portions: r.portions };
+    return { name: r.name, per100: n, portions: (r.portions || []).map(([label, g]) => ({ label, g })) };
   }
+  byName(name) { const r = this.rows.find(r => r.name === name); return r && this.toFood(r); }
   search(q, limit = 12, partialLast = true) {
     const qt = [...new Set(tokens(q))]; if (!qt.length) return [];
     const last = qt[qt.length - 1], scored = [];
@@ -102,7 +105,7 @@ export function buildDraft(ai, usda) {
     const hit = usda && i.usda_name ? usda.match(i.usda_name, kcal) : null;
     const per100 = hit ? hit.per100 : { kcal, protein: fin(i.protein_per_100g, 100), fat: fin(i.fat_per_100g, 100), carbs: fin(i.carbs_per_100g, 100) };
     return { name: String(i.name || 'Item'), grams: g, low: Math.min(fin(i.grams_low, 5000) || g, g), high: Math.max(fin(i.grams_high, 5000) || g, g),
-      per100, source: hit ? 'usda' : 'ai', ref: hit?.name || null };
+      per100, ...(fin(i.count, 100) > 0 && i.unit && { count: fin(i.count, 100), unit: String(i.unit).slice(0, 20) }), source: hit ? 'usda' : 'ai', ref: hit?.name || null };
   }).filter(i => i.grams > 0);
   return items.length ? { kind: 'meal', name: ai.name || items[0].name, items } : null;
 }

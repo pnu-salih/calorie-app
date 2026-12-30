@@ -23,3 +23,11 @@ test('restore never removes newer records', () => { const mk = f => ({ app: 'cal
 test('snapshot pruning keeps recent and monthly', () => { const ids = []; for (let i = 0; i < 90; i++) ids.push(C.addDays('2026-01-01', i)); const gone = C.prunable([...ids, 'before-restore-1']);
   assert.ok(!gone.includes('2026-01-01') && !gone.includes('2026-02-01') && !gone.includes(ids[89]) && !gone.includes('before-restore-1')); assert.equal(ids.length - gone.length, 17); });
 test('iso week', () => { assert.equal(C.isoWeek(new Date(2027, 0, 1)), '2026-W53'); });
+test('portions are things people count', () => {
+  for (const [n, l, g] of [['Egg, whole, boiled or poached', '1 egg', 50], ['Egg, whole, cooked, hard-boiled', '1 large egg', 50], ['Banana, raw', '1 banana', 126], ['Bread, white', '1 slice', 28], ['Milk, whole', '1 cup', 244]])
+    assert.deepEqual(U.byName(n).portions[0], { label: l, g });
+  for (const r of U.rows) for (const [l, g] of r.portions) { assert.ok(g > 0, r.name); assert.doesNotMatch(l, /typical portion|guideline|^1 (oz|lb)\b/i); }
+});
+test('amount wording', () => { assert.equal(C.amountLabel(1, '1 egg'), '1 egg'); assert.equal(C.amountLabel(2, '1 egg'), '2 × egg'); });
+test('counted AI items', () => { const d = C.buildDraft({ kind: 'meal', items: [{ name: '계란', grams: 100, kcal_per_100g: 155, count: 2, unit: '개' }, { name: 'rice', grams: 200, kcal_per_100g: 130, count: null, unit: null }] }, null);
+  assert.equal(d.items[0].count, 2); assert.equal(d.items[1].unit, undefined); });

@@ -101,7 +101,7 @@ function renderToday() {
     list.length ? h('div', { class: 'list' }, list.map(e => h('div', { class: 'row' }, btn('main', [h('div', { class: 't' }, h('div', {}, e.name), h('small', {}, amount(e))), h('span', { class: 'kc' }, kc(e.n.kcal))], () => editEntry(e)))))
       : h('div', { class: 'list empty' }, 'Nothing logged yet. Tap + to add food.'));
 }
-const amount = e => [e.qty !== 1 ? `${C.round1(e.qty * 100) / 100} × ${e.serving || 'serving'}` : e.serving, e.grams && `${Math.round(e.grams * e.qty)} g`].filter(Boolean).join(' · ');
+const amount = e => [C.amountLabel(e.qty, e.serving), e.grams && `${Math.round(e.grams * e.qty)} g`].filter(Boolean).join(' · ');
 const foodRow = (f, tap, plus) => h('div', { class: 'row' },
   btn('main', [h('div', { class: 't' }, h('div', {}, f.name), h('small', {}, [f.serving, f.grams && !String(f.serving).startsWith(f.grams) && `${Math.round(f.grams)} g`].filter(Boolean).join(' · '))), h('span', { class: 'kc' }, kc(f.n.kcal))], tap),
   plus && btn('plus', '+', plus, { 'aria-label': `Log ${f.name}` }));
@@ -148,19 +148,22 @@ function editFood(f, preset = {}, after) {
 }
 /** Choose how much of a food. Works for saved foods, table foods and scanned products. */
 function portion(f, { onLog, title = f.name, note, editing } = {}) {
-  let qty = editing?.qty ?? 1;
+  let qty = editing?.qty ?? 1; const units = f.grams && f.portions?.length ? f.portions : [], base = f;
+  const unitRow = h('div', { class: 'chips units' });
+  const setUnit = u => { f = { ...base, serving: u.label, grams: u.g, n: C.scale(base.n, u.g / base.grams) }; };
+  const drawUnits = () => unitRow.replaceChildren(...units.map(u => btn('chip' + (u.label === f.serving ? ' on' : ''), [u.label.replace(/^1 /, ''), h('small', {}, `${Math.round(u.g)} g`)], () => { setUnit(u); drawUnits(); show(); })));
   const out = h('b'), sub = h('div'), g = numIn(f.grams ? Math.round(f.grams * qty * 10) / 10 : ''), q = numIn(qty), chips = h('div', { class: 'chips' });
   const show = from => {
-    out.textContent = kc(f.n.kcal * qty); sub.textContent = 'kcal';
+    out.textContent = kc(f.n.kcal * qty); sub.textContent = `kcal · ${C.amountLabel(qty, f.serving || '1 serving')}`;
     if (from !== 'q') q.value = Math.round(qty * 100) / 100; if (from !== 'g' && f.grams) g.value = C.round1(f.grams * qty);
     chips.replaceChildren(...[.5, 1, 1.5, 2, 3].map(x => btn('chip' + (Math.abs(qty - x) < .001 ? ' on' : ''), x === .5 ? '½' : x === 1.5 ? '1½' : x, () => { qty = x; show(); })));
   };
   q.addEventListener('input', () => { qty = val(q) ?? 0; show('q'); }); g.addEventListener('input', () => { qty = (val(g) ?? 0) / f.grams; show('g'); });
-  const d = sheet(title, h('div', {}, h('div', { class: 'big' }, out, sub), note && h('p', { class: 'note' }, note), chips,
-    h('div', { class: 'cols' }, field(`How many (${f.serving || 'serving'})`, q), f.grams && field('or weight in g', g)),
-    btn('go', editing ? 'Save' : 'Log it', async () => { if (!(qty > 0)) return toast('Enter an amount'); await onLog(qty); }),
+  const d = sheet(title, h('div', {}, h('div', { class: 'big' }, out, sub), note && h('p', { class: 'note' }, note), units.length > 1 && h('h2', {}, 'Counted by'), units.length > 1 && unitRow, h('h2', {}, 'How many'), chips,
+    h('div', { class: 'cols' }, field('Other amount', q), f.grams && field('or weight in g', g)),
+    btn('go', editing ? 'Save' : 'Log it', async () => { if (!(qty > 0)) return toast('Enter an amount'); await onLog(qty, f); }),
     editing && btn('alt danger', 'Remove from this day', async () => { d.close(); await remove('entries', editing); })));
-  show(); return d;
+  drawUnits(); show(); return d;
 }
 function editEntry(e) {
   if (e.qty > 0 && e.n.kcal > 0) {
@@ -169,9 +172,17 @@ function editEntry(e) {
     portion(base, { editing: e, note, onLog: async qty => { const k = qty / e.qty; await db.save('entries', { ...e, qty, n: C.scale(e.n, k), ...(e.low != null && { low: Math.round(e.low * k), high: Math.round(e.high * k) }) }); closeAll(); await refresh(); toast('Saved'); } });
   } else { const d = sheet(e.name, btn('alt danger', 'Remove from this day', async () => { d.close(); await remove('entries', e); })); }
 }
-const pickOwn = f => portion(f, { onLog: async q => { closeAll(); await logFood(f, q); } });
+async function pickOwn(f) {
+  let p = f;
+  if (f.source === 'usda' && f.grams && !f.portions) {   // saved before foods remembered their units
+    const u = (await usda().catch(() => null))?.byName(f.name);
+    if (u?.portions.length) { const one = f.serving === 'typical portion' ? u.portions[0] : { label: f.serving, g: f.grams };
+      p = { ...f, serving: one.label, grams: one.g, n: C.scale(f.n, one.g / f.grams), portions: [one, ...u.portions.filter(x => x.label !== one.label)] }; }
+  }
+  return portion(p, { onLog: async (q, x) => { closeAll(); await logFood(x, q); } });
+}
 /** Food that isn't in My foods yet: save it on first use. */
-const pickNew = (f, note) => portion(f, { note, onLog: async q => { const s = await saveFood(f); closeAll(); await logFood(s, q); } });
+const pickNew = (f, note) => portion(f, { note, onLog: async (q, x) => { const s = await saveFood(x); closeAll(); await logFood(s, q); } });
 
 // ---------- add ----------
 function addSheet(barcode) {
@@ -193,7 +204,7 @@ function addSheet(barcode) {
     const idx = await usda().catch(() => null); if (!idx || my !== seq) return;
     const hits = idx.search(t, 12); if (!hits.length) return;
     res.append(h('h2', {}, 'USDA food table'), h('div', { class: 'list' }, hits.map(x => {
-      const [serving, grams] = x.portions[0] || ['100 g', 100], f = { name: x.name, serving, grams, n: C.scale(x.per100, grams / 100), source: 'usda', barcode };
+      const { label: serving, g: grams } = x.portions[0] || { label: '100 g', g: 100 }, f = { name: x.name, serving, grams, ...(x.portions.length && { portions: x.portions }), n: C.scale(x.per100, grams / 100), source: 'usda', barcode };
       return foodRow(f, () => pickNew(f, `${kc(x.per100.kcal)} kcal per 100 g, from USDA.`));
     })));
   };
@@ -205,16 +216,19 @@ function addSheet(barcode) {
 async function runEstimate({ text, photo, barcode }) {
   const key = await db.getDevice('geminiKey');
   if (!key) { toast('Add your Gemini key first'); return settings(); }
-  const ctl = { closed: false }, body = h('div', {}, photo && h('img', { class: 'shot', src: photo, alt: 'Your photo' }), h('p', { class: 'note', role: 'status' }, 'Working out the calories…'));
-  const d = sheet('Estimate', body, { onclose: () => { ctl.closed = true; } });
+  const stop = new AbortController(), t0 = Date.now(), wait = h('p', { class: 'note', role: 'status' }, 'Asking Gemini…'), secs = h('div', {}, '0 s');
+  const tick = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); secs.textContent = `${s} s`; if (s === 8) wait.textContent = 'Slow today, so a second Gemini model is trying too…'; }, 1000);
+  const manual = () => btn('alt', 'Type the calories myself', () => { stop.abort(); d.close(); editFood(null, { name: text || '', barcode }); });
+  const ctl = { closed: false }, body = h('div', {}, photo && h('img', { class: 'shot', src: photo, alt: 'Your photo' }), h('div', { class: 'big wait' }, wait, secs), manual());
+  const d = sheet('Estimate', body, { onclose: () => { ctl.closed = true; clearInterval(tick); stop.abort(); } });
   let draft;
   try {
-    const [res, idx] = await Promise.all([ai.estimate({ key, text, photo }), usda().catch(() => null)]);
+    const [res, idx] = await Promise.all([ai.estimate({ key, text, photo, signal: stop.signal }), Promise.race([usda().catch(() => null), new Promise(r => setTimeout(r, 12000, null))])]);
     draft = C.buildDraft(res, idx); if (!draft) throw new Error('Couldn’t recognise food there. Try a clearer photo or add a few words.');
   } catch (e) {
-    if (!ctl.closed) body.replaceChildren(h('p', { class: 'err' }, e.message), btn('go', 'Try again', () => { d.close(); return runEstimate({ text, photo, barcode }); }), btn('alt', 'Type the calories myself', () => editFood(null, { name: text || '', barcode })));
+    if (!ctl.closed) body.replaceChildren(h('p', { class: 'err' }, e.message), btn('go', 'Try again', () => { d.close(); return runEstimate({ text, photo, barcode }); }), manual());
     return;
-  }
+  } finally { clearInterval(tick); }
   if (ctl.closed) return;
   if (draft.kind === 'label') { d.close(); return labelSheet(draft, barcode); }
   mealSheet(body, draft, { photo, barcode, text, close: () => d.close() });
@@ -228,7 +242,7 @@ function labelSheet(l, barcode) {
   document.querySelector('dialog[open]:last-of-type .cols3')?.before(h('p', { class: 'note' }, `Read from the label: ${kc(l.n.kcal)} kcal per ${l.basisGrams ? l.basisGrams + ' g' : 'serving'}${whole ? `, ${l.packageGrams} g in the package` : ''}. Check it against the pack.`));
 }
 function mealSheet(body, draft, { photo, barcode, text, close }) {
-  const items = draft.items.map(i => ({ ...i, mid: i.grams })); let size = 'mid';
+  const items = draft.items.map(i => ({ ...i, mid: i.grams, was: { count: i.count, mid: i.grams, low: i.low, high: i.high } })); let size = 'mid';
   const name = h('input', { value: draft.name, 'aria-label': 'Name' }), big = h('b'), range = h('div'), list = h('div', { class: 'list' }), sizes = h('div', { class: 'chips' }), more = h('input', { placeholder: 'e.g. no egg, bigger bowl', autocomplete: 'off' });
   const total = () => {
     const t = C.draftTotals(items); big.textContent = kc(t.n.kcal); range.textContent = `kcal · likely ${kc(t.low)}–${kc(t.high)} · ${t.grams} g`;
@@ -236,18 +250,21 @@ function mealSheet(body, draft, { photo, barcode, text, close }) {
     return t;
   };
   const rows = () => list.replaceChildren(...items.map((i, x) => {
-    const g = numIn(Math.round(i.grams), { 'aria-label': `${i.name} grams` }), sub = h('small', { class: 'note' }), upd = () => { sub.textContent = `${kc(i.per100.kcal * i.grams / 100)} kcal `; };
-    g.addEventListener('input', () => { i.grams = val(g) ?? 0; i.low = i.high = i.grams; size = ''; upd(); total(); }); upd();
-    return h('div', { class: 'item' }, h('div', { class: 't' }, h('div', {}, i.name), sub, h('span', { class: 'tag' + (i.source === 'ai' ? ' ai' : ''), title: i.ref }, i.source === 'ai' ? 'AI guess' : 'USDA')), g, 'g',
+    const g = numIn(i.unit ? i.count : Math.round(i.grams), { 'aria-label': `${i.name} ${i.unit ? 'count' : 'grams'}` }), sub = h('small', { class: 'note' }), upd = () => { sub.textContent = `${kc(i.per100.kcal * i.grams / 100)} kcal ${i.unit ? `· ${Math.round(i.grams)} g ` : ''}`; };
+    g.addEventListener('input', () => {
+      if (i.unit) { const k = (i.count = val(g) ?? 0) / i.was.count; for (const s of ['low', 'mid', 'high']) i[s] = i.was[s] * k; i.grams = i[size || 'mid']; upd(); total(); return; }
+      i.grams = val(g) ?? 0; i.low = i.high = i.grams; size = ''; upd(); total(); }); upd();
+    return h('div', { class: 'item' }, h('div', { class: 't' }, h('div', {}, i.name), sub, h('span', { class: 'tag' + (i.source === 'ai' ? ' ai' : ''), title: i.ref }, i.source === 'ai' ? 'AI guess' : 'USDA')), g, i.unit ? btn('unit', i.unit, () => { i.unit = null; rows(); }, { 'aria-label': `${i.unit}, switch ${i.name} to grams` }) : 'g',
       btn('icon', '✕', () => { if (items.length > 1) { items.splice(x, 1); rows(); total(); } }, { 'aria-label': `Remove ${i.name}` }));
   }));
   const done = log => async () => {
     const t = total(); if (!(t.grams > 0)) return toast('Enter an amount');
-    const f = await saveFood({ name: name.value.trim() || draft.name, serving: '1 portion', grams: t.grams, n: t.n, source: 'estimate', barcode }); closeAll();
-    log ? await logFood(f, 1, { low: t.low, high: t.high }) : (await refresh(), toast('Saved to My foods'));
+    const one = items.length === 1 && items[0].unit && items[0].count > 0 ? items[0] : null, qty = one ? one.count : 1, typed = name.value.trim();   // "2 eggs" is saved as 1 egg, logged twice
+    const f = await saveFood({ name: one && typed === draft.name ? one.name : typed || draft.name, serving: one ? `1 ${one.unit}` : '1 portion', grams: C.round1(t.grams / qty), n: C.scale(t.n, 1 / qty), source: 'estimate', barcode }); closeAll();
+    log ? await logFood(f, qty, { low: t.low, high: t.high }) : (await refresh(), toast('Saved to My foods'));
   };
   body.replaceChildren(...[photo && h('img', { class: 'shot', src: photo, alt: 'Your photo' }), h('div', { class: 'big' }, big, range), sizes, field('Name', name), list,
-    h('p', { class: 'note' }, 'Change any weight you know. Weighing the main item helps most.'), btn('go', 'Log it', done(true)), btn('alt', 'Save only', done(false)),
+    h('p', { class: 'note' }, 'Change any amount that’s off. Tap a unit to use grams instead.'), btn('go', 'Log it', done(true)), btn('alt', 'Save only', done(false)),
     h('details', {}, h('summary', {}, 'Something wrong? Tell the AI'), more, btn('alt', 'Estimate again', () => { if (!more.value.trim()) return toast('Say what to change'); close(); return runEstimate({ text: [text, more.value.trim()].filter(Boolean).join('. Correction: '), photo, barcode }); }))].filter(Boolean));
   rows(); total();
 }
@@ -299,7 +316,7 @@ async function settings() {
   const d = sheet('Settings', h('div', {}, field('Daily calories', goal),
     btn('go', 'Save', async () => { const g = val(goal); if (!g || g < 500 || g > 10000) return toast('Enter a number between 500 and 10,000'); await db.save('settings', { id: 'main', goal: Math.round(g) }); d.close(); await refresh(); }),
     h('h2', {}, 'Calorie helper'), field('Gemini key', k), h('p', { class: 'note' }, 'Stays on this phone; never in backups or sync. On Gemini’s free tier, Google may use your text and photos to improve its products.'),
-    btn('alt', 'Save and test key', async () => { const v = k.value.trim() || key; if (!v) return toast('Paste your key first'); const ok = await ai.testKey(v).catch(() => { throw new Error('No connection to Gemini'); }); if (!ok) throw new Error('Gemini rejected that key'); await db.setDevice('geminiKey', v); k.value = ''; k.placeholder = 'Saved on this phone'; toast('Key works'); }),
+    btn('alt', 'Save and test key', async () => { const v = k.value.trim() || key; if (!v) return toast('Paste your key first'); toast('Asking Gemini for a test estimate…'); const s = await ai.testKey(v); await db.setDevice('geminiKey', v); k.value = ''; k.placeholder = 'Saved on this phone'; toast(`Key works. Gemini answered in ${s} s`); }),
     key && btn('alt danger', 'Remove key', async () => { await db.setDevice('geminiKey', null); d.close(); toast('Key removed'); }),
     h('h2', {}, 'Sync'), !sync.enabled ? h('p', { class: 'note' }, 'Not set up yet. Your data is on this phone only, so export a copy now and then.')
       : [st, S.user ? [btn('alt', 'Sync now', () => sync.sync()), btn('alt', 'Sign out', async () => { await sync.signOut(); d.close(); })] : btn('alt', 'Sign in with Google', async () => { await sync.signIn(); d.close(); })],

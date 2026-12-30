@@ -1,0 +1,14 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import * as ai from '../js/ai.js';
+const good = m => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: `{"kind":"meal","name":"${m}"}` }] } }] })), bad = (s, message = '') => new Response(JSON.stringify({ error: { message } }), { status: s });
+const never = o => new Promise((_, no) => o.signal.addEventListener('abort', () => no(new DOMException('x', 'AbortError'))));
+const run = async (main, lite, extra = {}) => { const calls = []; ai.TIMING.second = 40; ai.TIMING.limit = 160;
+  globalThis.fetch = async (u, o) => { const m = u.includes('3.8') ? 'main' : 'lite', b = JSON.parse(o.body); calls.push([m, b.generationConfig.thinkingConfig?.thinkingLevel]); return (m === 'main' ? main : lite)(o, b); };
+  return { r: await ai.estimate({ key: 'k', text: 'egg', ...extra }).then(x => x.name, e => e.message), calls }; };
+test('fast answer uses one model with low thinking', async () => { const x = await run(() => good('main'), () => good('lite')); assert.equal(x.r, 'main'); assert.deepEqual(x.calls, [['main', 'LOW']]); });
+test('stuck main model: lighter one answers', async () => { const x = await run(never, () => good('lite')); assert.equal(x.r, 'lite'); assert.deepEqual(x.calls[1], ['lite', 'MINIMAL']); });
+test('both stuck: a clear message, not endless waiting', async () => { const t = Date.now(), x = await run(never, never); assert.match(x.r, /didn’t answer/); assert.ok(Date.now() - t < 1000); });
+test('overload falls back at once', async () => assert.equal((await run(() => bad(503), () => good('lite'))).r, 'lite'));
+test('bad key stops at once', async () => { const x = await run(() => bad(400, 'API key not valid.'), () => good('lite')); assert.match(x.r, /rejected your key/); assert.equal(x.calls.length, 1); });
+test('unsupported thinking setting is dropped', async () => { const x = await run((o, b) => b.generationConfig.thinkingConfig ? bad(400, 'Thinking level is not supported') : good('main'), never); assert.equal(x.r, 'main'); });
+test('empty answer says why', async () => { const e = () => new Response(JSON.stringify({ candidates: [{ finishReason: 'SAFETY' }] })); assert.match((await run(e, e)).r, /SAFETY/); });
+test('closing the screen cancels', async () => { const c = new AbortController(); setTimeout(() => c.abort(), 10); assert.equal((await run(never, never, { signal: c.signal })).r, 'Cancelled'); });
